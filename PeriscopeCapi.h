@@ -20,7 +20,7 @@
 #include <freertos/queue.h>
 #include <string.h>
 
-#ifdef USE_WIFI
+#if defined(USE_WIFI) || defined(USE_WCB_MESH)
 #include <esp_wifi.h>
 #endif
 
@@ -190,11 +190,16 @@ static void wcbMeshBegin()
     sMeshCapiQueue = xQueueCreate(kMeshCapiQueueDepth, sizeof(MeshCapiLine));
     sWcbMesh.onCommand(onMeshCommand);
     sWcbMesh.setMeshChannel(WCB_MESH_CHANNEL);
+    // Advertise identity via WDP so floor WCBs and controllers auto-join this peer
+    // when WCB_MESH_DEVICE_ID is above WCB_MESH_QUANTITY.
+    sWcbMesh.setIdentity("UppitySpinner", FIRMWARE_VERSION);
     if (!sWcbMesh.begin())
     {
         Serial.println(F("WCB mesh: begin() failed — CAPI stays on USB Serial only"));
         return;
     }
+    // Keep modem sleep disabled even in WIFI_STA mode (SoftAP off at boot).
+    esp_wifi_set_ps(WIFI_PS_NONE);
     sWcbMeshReady = true;
     Serial.printf("WCB mesh: active (device ID %d, channel %d)\n",
                   WCB_MESH_DEVICE_ID, WCB_MESH_CHANNEL);
