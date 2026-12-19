@@ -435,8 +435,7 @@ public:
         }
         if (sCapiBootApSsid[0] == '\0')
             return false;
-        wifiAccess.setEnabled(true);
-        wifiActive = true;
+        // Leave wifiAccess.setEnabled() false so Core 1's animate() cannot race Core 0 here.
         WiFi.mode(WIFI_AP_STA);
         WiFi.softAP(sCapiBootApSsid, sCapiBootApPass, WCB_MESH_CHANNEL);
         wifi_config_t ap_config;
@@ -447,6 +446,10 @@ public:
             esp_wifi_set_config(WIFI_IF_AP, &ap_config);
         }
         esp_wifi_set_ps(WIFI_PS_NONE);
+#ifdef USE_WIFI_WEB
+        webServer.wifiConnected(wifiAccess);  // idempotent (guarded by fStarted)
+#endif
+        wifiActive = true;
         return true;
 #else
         (void)enabled;
