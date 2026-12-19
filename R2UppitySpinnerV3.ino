@@ -121,7 +121,7 @@ inline void _debugPrintln() { Serial.println(); sDebugSuppressNewClient = false;
 // --- WiFi credentials ---
 // true = R2 creates its own hotspot; false = R2 joins your existing network.
 #ifdef USE_WIFI
-#define WIFI_ENABLED                        true
+#define WIFI_ENABLED                        false
 #define WIFI_AP_NAME                        "R2Uppity"   // WiFi network name R2 broadcasts
 #define WIFI_AP_PASSPHRASE                  "Astromech"  // WiFi password
 #define WIFI_ACCESS_POINT                   true  // true = R2 is the hotspot; false = R2 joins your network
@@ -6320,26 +6320,15 @@ void setup()
     }
 #endif
 #ifdef USE_WIFI
-    if (wifiEnabled)
+    // Always capture SoftAP credentials before wcbMeshBegin() overwrites the STA MAC,
+    // and register callbacks/OTA handlers so runtime CAPI WIFIAP,ON works even when the
+    // AP is disabled at boot.
     {
-    #ifdef USE_WIFI_WEB
-        // In preparation for adding WiFi settings web page
         String apSsid = preferences.getString(PREFERENCE_WIFI_SSID, getHostName());
         String apPass = preferences.getString(PREFERENCE_WIFI_PASS, WIFI_AP_PASSPHRASE);
         bool apMode = preferences.getBool(PREFERENCE_WIFI_AP, WIFI_ACCESS_POINT);
-        bool apEnabled = preferences.getBool(PREFERENCE_WIFI_ENABLED, WIFI_ENABLED);
         capiSetBootApCredentials(apSsid, apPass);
-        wifiAccess.setNetworkCredentials(apSsid, apPass, apMode, apEnabled);
-    #ifdef USE_WIFI_MARCDUINO
-        wifiMarcduinoReceiver.setEnabled(preferences.getBool(PREFERENCE_MARCWIFI_ENABLED, MARC_WIFI_ENABLED));
-        if (wifiMarcduinoReceiver.enabled())
-        {
-            wifiMarcduinoReceiver.setCommandHandler([](const char* cmd) {
-                printf("[JAWALITE] %s\n", cmd);
-                executeCommand(cmd);
-            });
-        }
-    #endif
+    #ifdef USE_WIFI_WEB
         wifiAccess.notifyWifiConnected([](WifiAccess &wifi) {
         #ifdef PIN_STATUSLED
             statusLED.setMode(sCurrentMode = kWifiModeHome);
@@ -6361,11 +6350,25 @@ void setup()
             }
         #endif
         });
-        // Bring up SoftAP before WCB_Client::begin() so ESP-NOW detects it,
-        // selects WIFI_AP_STA, and disables modem sleep on the shared channel.
-        if (wifiAccess.isSoftAP())
+        if (wifiEnabled)
         {
-            wifiAccess.animate();
+            wifiAccess.setNetworkCredentials(apSsid, apPass, apMode, true);
+        #ifdef USE_WIFI_MARCDUINO
+            wifiMarcduinoReceiver.setEnabled(preferences.getBool(PREFERENCE_MARCWIFI_ENABLED, MARC_WIFI_ENABLED));
+            if (wifiMarcduinoReceiver.enabled())
+            {
+                wifiMarcduinoReceiver.setCommandHandler([](const char* cmd) {
+                    printf("[JAWALITE] %s\n", cmd);
+                    executeCommand(cmd);
+                });
+            }
+        #endif
+            // Bring up SoftAP before WCB_Client::begin() so ESP-NOW detects it,
+            // selects WIFI_AP_STA, and disables modem sleep on the shared channel.
+            if (wifiAccess.isSoftAP())
+            {
+                wifiAccess.animate();
+            }
         }
     #endif
     #ifdef USE_OTA

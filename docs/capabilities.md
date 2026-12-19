@@ -27,7 +27,7 @@ read live telemetry, edit/save parameters, and browse grouped command templates.
 - **`LIGHT` v1:** Zone `0` (**Periscope Lights**, flags `PMR`, 8 named ABC modes `0..7`; `1 = Off`). `POWER,0,0` remembers the last non-off mode; `POWER,0,1` restores it; `MODE,0,R` picks a random non-off mode. Applied on Core 1 to avoid PCF8574 I2C races.
 - **`TELEM` v1:** 11 read-only channels (`height`, `height_ticks`, `rotary_deg`, `limit_top`, `limit_bot`, `limit_rot`, `lift_fault`, `rot_fault`, `safety`, `holding`, `random_mode`) with `F` (fault) and `W` (warning) flags.
 - **`PARAM` v1:** 10 typed parameters (`motor_type`, `expert_mode`, `lift_min_pwr`, `lift_bot_pwr`, `rot_min_pwr`, `safe_spin_pct`, `drift_pct`, `aggression`, `rot_disabled`, `lift_inverted`) with `OPTS?`, `SET`, `SAVE`, and `RESET`.
-- **`WIFIAP` v2:** `STATUS?`, runtime-only `ON` / `OFF` (does not persist to flash or change `config_rev`/`dirty`). Preserves the WCB ESP-NOW STA link in `WIFI_STA` mode when AP is off.
+- **`WIFIAP` v2:** `STATUS?`, runtime-only `ON` / `OFF` (does not persist to flash or change `config_rev`/`dirty`). `WIFI_ENABLED` defaults to `false` (SoftAP off at boot to reduce RF noise while the WCB ESP-NOW mesh stays active in `WIFI_STA` mode). Send `CAPI,PERI,WIFIAP,ON` to bring up the SoftAP and web server at runtime, or `#PWIFI1` to enable it persistently across reboots.
 - **`CMD` v1:** 40 commands organized into 5 groups (`Periscope/Lifter`, `Periscope/Rotary`, `Periscope/Auto`, `Periscope/Lights`, `Periscope/Admin`) with `A`/`D`/`T` flags and `CMD,ARG` descriptors for template commands.
 
 ## Paths
