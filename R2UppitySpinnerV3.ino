@@ -85,7 +85,11 @@ inline void _debugPrintln() { Serial.println(); sDebugSuppressNewClient = false;
 #define DEBUG_PRINT_HEX(s)   Serial.print(s, HEX)
 #define DEBUG_PRINTF(...)    Serial.printf(__VA_ARGS__)
 // #define USE_SMQDEBUG     // Extra debug output for the wireless remote protocol (very verbose)
+#define USE_WCB_MESH        // Enable WCB ESP-NOW mesh + CapabilitiesAPI (CAPI) responder
+// ESP-NOW supports only one receive callback, so WCB_Client and Reeltwo SMQ are mutually exclusive.
+#ifndef USE_WCB_MESH
 #define USE_DROID_REMOTE    // Enable the handheld Droid Remote controller (wireless)
+#endif
 #define USE_WIFI            // Enable WiFi so R2 can be controlled from a phone or browser
 #define USE_WIFI_WEB        // Enable the built-in web configuration page
 #define USE_WIFI_MARCDUINO  // Accept Marcduino commands over WiFi (TCP port 2000)
@@ -1063,6 +1067,21 @@ static SerialFifo sUsbFifo;
 static SerialFifo sCmdFifo;
 #endif
 
+#include "PeriscopeCapiTables.h"
+#if __has_include("capi_build_version.h")
+#include "capi_build_version.h"
+#endif
+#ifndef CAPI_FIRMWARE_SUFFIX
+#define CAPI_FIRMWARE_SUFFIX ""
+#endif
+#ifndef CAPI_FIRMWARE_DATE
+#define CAPI_FIRMWARE_DATE ""
+#endif
+#define CAPI_FIRMWARE FIRMWARE_VERSION CAPI_FIRMWARE_SUFFIX
+
+static void capiFeedUsb(char ch);
+static bool wcbMeshIsReady();
+
 // ESTOP signature scanner. State: 0=idle, 1=saw ':', 2=saw ":P", 3=saw ":PX"
 // Returns true on a complete ":PX" followed by CR or LF.
 static int sUsbEstopFsm;
@@ -1108,6 +1127,7 @@ static void onUsbSerialReceive()
         if (ch < 0) break;
         if (advanceEstopFsm(sUsbEstopFsm, (char)ch))
             sWebAbort = true;
+        capiFeedUsb((char)ch);
         sUsbFifo.push((char)ch);
     }
 }
@@ -5545,6 +5565,9 @@ void processConfigureCommand(const char* cmd)
     else if (startswith(cmd, "CONFIG"))
     {
         Serial.print(F("Firmware:           ")); Serial.println(F(FIRMWARE_VERSION));
+        Serial.print(F("CAPI Board ID:      ")); Serial.println(F(CAPI_BOARD_ID));
+        Serial.print(F("CAPI Firmware:      ")); Serial.println(F(CAPI_FIRMWARE));
+        Serial.print(F("WCB Mesh:           ")); Serial.println(wcbMeshIsReady() ? F("active") : F("disabled"));
         Serial.print(F("Motor Type:         ")); Serial.print(sLifterParameters.fMotorType);
         Serial.print(F(" (")); Serial.print(sMotor->fName); Serial.println(F(")"));
         Serial.print(F("Expert Mode:        ")); Serial.print(sLifterParameters.fExpertMode ? F("ON") : F("OFF"));
@@ -5902,6 +5925,8 @@ bool processCommand(const char* cmd, bool firstCommand)
     sWaitNextSerialCommand = 0;
     if (*cmd == '\0')
         return true;
+    if (strncmp(cmd, "CAPI,", 5) == 0)
+        return true;
     if (!firstCommand)
     {
         if (cmd[0] != ':' || cmd[1] != 'P')
@@ -6094,6 +6119,8 @@ static int readInputHeaders()
 
 //////////////////////////////////////////////////////
 
+#include "PeriscopeCapi.h"
+
 // One-time startup: loads settings, initializes hardware, starts WiFi/remote tasks,
 // runs the safety maneuver, and prints "READY" when done.
 void setup()
@@ -6195,6 +6222,7 @@ void setup()
 
     lifter.disableMotors();
     Serial.print("R2UppitySpinner v"); Serial.println(FIRMWARE_VERSION);
+    capiSetup();
     Serial.println("READY");
 
 #ifdef USE_DROID_REMOTE
@@ -6296,11 +6324,12 @@ void setup()
     {
     #ifdef USE_WIFI_WEB
         // In preparation for adding WiFi settings web page
-        wifiAccess.setNetworkCredentials(
-            preferences.getString(PREFERENCE_WIFI_SSID, getHostName()),
-            preferences.getString(PREFERENCE_WIFI_PASS, WIFI_AP_PASSPHRASE),
-            preferences.getBool(PREFERENCE_WIFI_AP, WIFI_ACCESS_POINT),
-            preferences.getBool(PREFERENCE_WIFI_ENABLED, WIFI_ENABLED));
+        String apSsid = preferences.getString(PREFERENCE_WIFI_SSID, getHostName());
+        String apPass = preferences.getString(PREFERENCE_WIFI_PASS, WIFI_AP_PASSPHRASE);
+        bool apMode = preferences.getBool(PREFERENCE_WIFI_AP, WIFI_ACCESS_POINT);
+        bool apEnabled = preferences.getBool(PREFERENCE_WIFI_ENABLED, WIFI_ENABLED);
+        capiSetBootApCredentials(apSsid, apPass);
+        wifiAccess.setNetworkCredentials(apSsid, apPass, apMode, apEnabled);
     #ifdef USE_WIFI_MARCDUINO
         wifiMarcduinoReceiver.setEnabled(preferences.getBool(PREFERENCE_MARCWIFI_ENABLED, MARC_WIFI_ENABLED));
         if (wifiMarcduinoReceiver.enabled())
@@ -6332,6 +6361,12 @@ void setup()
             }
         #endif
         });
+        // Bring up SoftAP before WCB_Client::begin() so ESP-NOW detects it,
+        // selects WIFI_AP_STA, and disables modem sleep on the shared channel.
+        if (wifiAccess.isSoftAP())
+        {
+            wifiAccess.animate();
+        }
     #endif
     #ifdef USE_OTA
         ArduinoOTA.onStart([]()
@@ -6377,16 +6412,15 @@ void setup()
         // DEBUG_PRINTLN("Hello");
     });
 #endif
-#if defined(USE_WIFI) || defined(USE_DROID_REMOTE)
+    wcbMeshBegin();
     xTaskCreatePinnedToCore(
           eventLoopTask,
           "Events",
-          5000,    // shrink stack size?
+          8192,
           NULL,
           1,
           &eventTask,
           0);
-#endif
 
     if (sRCMode)
         sPPM.begin();
@@ -6394,13 +6428,15 @@ void setup()
     sCurrentInputValue = readInputHeaders();
 }
 
-// FreeRTOS task (core 0): services WiFi, OTA updates, web server, and the droid remote display.
-// Runs independently so it never blocks the motor control loop on core 1.
-#if defined(USE_WIFI) || defined(USE_DROID_REMOTE) || defined(USE_LVGL_DISPLAY)
+// FreeRTOS task (core 0): services WiFi, OTA updates, web server, WCB mesh, CAPI,
+// and the droid remote display. Runs independently so it never blocks the motor
+// control loop on core 1.
 void eventLoopTask(void* )
 {
     for (;;)
     {
+        capiPoll();
+#ifdef USE_WIFI
         if (wifiActive)
         {
         #ifdef USE_OTA
@@ -6410,12 +6446,15 @@ void eventLoopTask(void* )
             webServer.handle();
         #endif
         }
+#endif
+#ifdef USE_DROID_REMOTE
         if (remoteActive)
         {
         #ifdef USE_SMQ
             SMQ::process();
         #endif
         }
+#endif
     #ifdef USE_MENUS
         if (sRemoteConnecting)
         {
@@ -6428,7 +6467,6 @@ void eventLoopTask(void* )
         vTaskDelay(1);
     }
 }
-#endif
 
 ///////////////////////////////////////////////////////////////////////////////
 
@@ -6623,6 +6661,7 @@ void loop()
     }
 #endif
     AnimatedEvent::process();
+    capiServiceCore1();
     lifter.animate();
 
     // Drift correction: if the lifter is holding a position and has drifted
@@ -6689,17 +6728,31 @@ void loop()
 
     // append commands to command buffer — bytes come from the software FIFOs
     // populated by the UART RX callbacks (which also fast-path :PX as ESTOP)
+    //
+    // sBuffer belongs to the dispatcher below for as long as sProcessing is
+    // true — that spans the *entire* remaining lifetime of a chained command,
+    // including any :PW wait (up to tens of seconds), not just the moment the
+    // line was received. Appending newly-arrived bytes here while sProcessing
+    // is true used to graft them onto the tail of whatever's still pending
+    // (e.g. a foreign device sharing this UART trunk sending traffic mid-chain
+    // would silently corrupt an in-flight ":PW9:PH" remainder into garbage).
+    // Gate ingestion on !sProcessing so a chain finishes dispatching from a
+    // clean, untouched buffer; anything that arrives while busy is dropped
+    // rather than corrupting the command in flight.
     if (sUsbFifo.available())
     {
         int ch = RememberSerialChar(sUsbFifo.read());
-        if (ch == 0x0A || ch == 0x0D)
+        if (!sProcessing)
         {
-            runSerialCommand();
-        }
-        else if (sPos < SizeOfArray(sBuffer)-1)
-        {
-            sBuffer[sPos++] = ch;
-            sBuffer[sPos] = '\0';
+            if (ch == 0x0A || ch == 0x0D)
+            {
+                runSerialCommand();
+            }
+            else if (sPos < SizeOfArray(sBuffer)-1)
+            {
+                sBuffer[sPos++] = ch;
+                sBuffer[sPos] = '\0';
+            }
         }
     }
 #ifdef COMMAND_SERIAL
@@ -6720,7 +6773,7 @@ void loop()
         int ch = sCmdFifo.read();
         if (ch == 0x0A || ch == 0x0D)
         {
-            if (sCmdSerialAcceptLine && sCmdLinePos > 0)
+            if (!sProcessing && sCmdSerialAcceptLine && sCmdLinePos > 0)
             {
                 // Complete line, and it is addressed to us. Hand it to the dispatcher.
                 RememberSerialChar(ch);
@@ -6751,6 +6804,19 @@ void loop()
         }
     }
 #endif
+    if (!sProcessing)
+    {
+        char meshLine[COMMAND_BUFFER_SIZE];
+        if (wcbMeshTakeCommand(meshLine, sizeof(meshLine)))
+        {
+            strncpy(sBuffer, meshLine, sizeof(sBuffer) - 1);
+            sBuffer[sizeof(sBuffer) - 1] = '\0';
+            strncpy(sCopyBuffer, sBuffer, sizeof(sCopyBuffer) - 1);
+            sCopyBuffer[sizeof(sCopyBuffer) - 1] = '\0';
+            sPos = strlen(sBuffer);
+            runSerialCommand();
+        }
+    }
     if (sProcessing && millis() > sWaitNextSerialCommand)
     {
         if (sCmdBuffer[0] == ':')
