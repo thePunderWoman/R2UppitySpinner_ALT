@@ -1175,6 +1175,7 @@ static void printSetupPage(Print& out)
     out.print("</div></div><div class='set-arr'>&#8250;</div></a>");
 
     // Remote
+#ifdef USE_DROID_REMOTE
     out.print("<a class='set-row' href='/remote'>");
     out.print("<div class='set-icon' style='background:#fef9c3'>"
               "<svg width='18' height='18' viewBox='0 0 18 18' fill='none' "
@@ -1191,6 +1192,7 @@ static void printSetupPage(Print& out)
         out.print(ren ? " &bull; enabled" : " &bull; disabled");
     }
     out.print("</div></div><div class='set-arr'>&#8250;</div></a>");
+#endif
 
     // Parameters
     out.print("<a class='set-row' href='/parameters'>");
@@ -1964,8 +1966,10 @@ bool wifiAP;
 bool marcWifiEnabled;
 int marcID;
 int marcBaudRate;
+#ifdef USE_DROID_REMOTE
 String remoteHostName;
 String remoteSecret;
+#endif
 String swBaudRates[] = { "2400", "9600" };
 
 WElement marcduinoContents[] = {
@@ -2030,6 +2034,7 @@ WElement wifiContents[] = {
     WVerticalAlign(),
 };
 
+#ifdef USE_DROID_REMOTE
 WElement remoteContents[] = {
     W1("Droid remote setup"),
     WCheckbox("Droid remote enabled", "remoteenabled",
@@ -2054,6 +2059,7 @@ WElement remoteContents[] = {
     WButton("Back", "back", "/setup"),
     WVerticalAlign(),
 };
+#endif
 
 WElement firmwareContents[] = {
     W1("Firmware update"),
@@ -2148,7 +2154,9 @@ WPage pages[] = {
         }),
     WPage("/marcduino",  marcduinoContents,  SizeOfArray(marcduinoContents)),
     WPage("/wifi",       wifiContents,       SizeOfArray(wifiContents)),
+#ifdef USE_DROID_REMOTE
     WPage("/remote",     remoteContents,     SizeOfArray(remoteContents)),
+#endif
     WPage("/firmware",   firmwareContents,   SizeOfArray(firmwareContents)),
 
     // /api/cmd — URL-decoded command string → executeCommand

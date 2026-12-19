@@ -18,3 +18,4 @@ requirements.txt
 
 .claude/
 .auto
+wcb_secrets.h
